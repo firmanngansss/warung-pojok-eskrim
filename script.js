@@ -390,7 +390,11 @@ function renderKeranjang() {
 }
 
 // ==================== SIMPAN TRANSAKSI (MULTI-ITEM) ====================
+let sedangMenyimpan = false;
+
 async function simpanTransaksi() {
+  if (sedangMenyimpan) return;
+
   if (keranjang.length === 0) {
     showAlert("Keranjang masih kosong!", "error");
     return;
@@ -402,6 +406,10 @@ async function simpanTransaksi() {
     return;
   }
 
+  const tombol = document.querySelector('button[onclick="simpanTransaksi()"]');
+  sedangMenyimpan = true;
+  if (tombol) tombol.disabled = true;
+
   try {
     const totalOmzet = keranjang.reduce((s, k) => s + k.subtotalOmzet, 0);
     const totalHpp = keranjang.reduce((s, k) => s + k.subtotalHpp, 0);
@@ -410,12 +418,20 @@ async function simpanTransaksi() {
 
     // Generate kode nota
     const tanggalKode = tanggal.replace(/-/g, "");
-    const { count } = await supabaseClient
+    const { data: notaHariItu, error: errNota } = await supabaseClient
       .from("penjualan")
-      .select("*", { count: "exact", head: true })
+      .select("kode_nota")
       .eq("tanggal", tanggal);
 
-    const nomorUrut = String((count || 0) + 1).padStart(3, "0");
+    if (errNota) throw errNota;
+
+    // Pakai nomor terbesar + 1, supaya tidak kembar setelah ada nota dihapus
+    const nomorTerbesar = (notaHariItu || []).reduce(
+      (max, p) => Math.max(max, parseInt(p.kode_nota.split("-").pop(), 10) || 0),
+      0,
+    );
+
+    const nomorUrut = String(nomorTerbesar + 1).padStart(3, "0");
     const kodeNota = `TRX-${tanggalKode}-${nomorUrut}`;
 
     // 1. Insert header penjualan
@@ -496,6 +512,9 @@ async function simpanTransaksi() {
   } catch (err) {
     console.error("Error simpan transaksi:", err);
     showAlert("Gagal menyimpan transaksi!", "error");
+  } finally {
+    sedangMenyimpan = false;
+    if (tombol) tombol.disabled = false;
   }
 }
 
@@ -694,6 +713,19 @@ async function hapusStokMasuk(id) {
   try {
     const item = dataStokMasuk.find((m) => m.id === id);
     if (!item) throw new Error("Data tidak ditemukan");
+
+    // Tolak kalau sebagian barang dari kulakan ini sudah terjual
+    const barangTerkait = dataStok.find((b) => b.id === item.barangId);
+    if (barangTerkait) {
+      const sisa = barangTerkait.stokAwal - barangTerkait.stokTerjual;
+      if (item.jumlah > sisa) {
+        showAlert(
+          `Tidak bisa dihapus: kulakan ${item.jumlah} pcs, sisa stok tinggal ${sisa} pcs.`,
+          "error",
+        );
+        return;
+      }
+    }
 
     // 1. Recalculate HPP Average kalau barang masih ada
     if (item.barangId) {
