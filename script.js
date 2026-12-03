@@ -1,5 +1,6 @@
 // ==================== STATE ====================
 let dataStok = [];
+let dataVarian = [];
 let dataPenjualan = [];
 let keranjang = [];
 let dataStokMasuk = [];
@@ -161,6 +162,23 @@ async function loadDataFromSupabase() {
       tanggal: h.tanggal,
     }));
 
+    // Load varian jual (kalau gagal, aplikasi tetap jalan tanpa varian)
+    const { data: varianData, error: errVarian } = await supabaseClient
+      .from("varian_jual")
+      .select("*")
+      .order("urutan", { ascending: true });
+
+    if (errVarian) console.warn("Gagal memuat varian:", errVarian);
+
+    dataVarian = (varianData || []).map((v) => ({
+      id: v.id,
+      barangId: v.barang_id,
+      nama: v.nama_varian,
+      hargaJual: Number(v.harga_jual),
+      biayaTambahan: Number(v.biaya_tambahan || 0),
+      urutan: v.urutan || 0,
+    }));
+
     hitungSaldoHpp();
 
     renderAll();
@@ -292,6 +310,13 @@ async function hapusStok(id) {
     return;
 
   try {
+    const { error: errVarian } = await supabaseClient
+      .from("varian_jual")
+      .delete()
+      .eq("barang_id", id);
+
+    if (errVarian) throw errVarian;
+
     const { error } = await supabaseClient.from("stok").delete().eq("id", id);
 
     if (error) throw error;
@@ -304,51 +329,65 @@ async function hapusStok(id) {
 }
 
 // ==================== KERANJANG ====================
-function tambahKeKeranjang(barangId, jumlah) {
+function tambahKeKeranjang(barangId, jumlah, varianId) {
   const barang = dataStok.find((b) => b.id === barangId);
   if (!barang) {
     showAlert("Barang tidak ditemukan!", "error");
     return;
   }
 
-  const sisaStok = barang.stokAwal - barang.stokTerjual;
-  const existingIdx = keranjang.findIndex((k) => k.barangId === barangId);
-  const jumlahExisting = existingIdx >= 0 ? keranjang[existingIdx].jumlah : 0;
-  const totalJumlah = jumlahExisting + jumlah;
+  const daftarVarian = dataVarian.filter((v) => v.barangId === barangId);
+  const varian = daftarVarian.find((v) => v.id === varianId);
+  if (daftarVarian.length > 0 && !varian) {
+    showAlert("Pilih varian dulu!", "error");
+    return;
+  }
 
-  if (totalJumlah > sisaStok) {
+  // Semua varian memakai stok yang sama
+  const sisaStok = barang.stokAwal - barang.stokTerjual;
+  const diKeranjang = jumlahPerBarang(keranjang).get(barangId) || 0;
+
+  if (diKeranjang + jumlah > sisaStok) {
     showAlert(
-      `Stok tidak cukup! Sisa: ${sisaStok} pcs (sudah di keranjang: ${jumlahExisting})`,
+      `Stok tidak cukup! Sisa: ${sisaStok} pcs (sudah di keranjang: ${diKeranjang})`,
       "error",
     );
     return;
   }
 
-  if (existingIdx >= 0) {
-    keranjang[existingIdx].jumlah = totalJumlah;
-    keranjang[existingIdx].subtotalOmzet = totalJumlah * barang.hargaJual;
-    keranjang[existingIdx].subtotalHpp = totalJumlah * barang.hargaBeli;
-    keranjang[existingIdx].subtotalLaba =
-      keranjang[existingIdx].subtotalOmzet - keranjang[existingIdx].subtotalHpp;
-  } else {
-    keranjang.push({
-      barangId: barang.id,
-      namaBarang: barang.nama,
-      jumlah: jumlah,
-      hargaJual: barang.hargaJual,
-      hargaBeli: barang.hargaBeli,
-      subtotalOmzet: jumlah * barang.hargaJual,
-      subtotalHpp: jumlah * barang.hargaBeli,
-      subtotalLaba: jumlah * (barang.hargaJual - barang.hargaBeli),
-    });
+  const kunci = `${barangId}-${varian ? varian.id : 0}`;
+  const nama = varian ? `${barang.nama} - ${varian.nama}` : barang.nama;
+  const hargaJual = varian ? varian.hargaJual : barang.hargaJual;
+  // HPP per porsi = HPP rata-rata bahan + biaya tambahan varian
+  const hargaBeli =
+    Number(barang.hargaBeli) + (varian ? varian.biayaTambahan : 0);
+
+  let baris = keranjang.find((k) => k.kunci === kunci);
+  if (!baris) {
+    baris = { kunci, barangId, namaBarang: nama, jumlah: 0, hargaJual, hargaBeli };
+    keranjang.push(baris);
   }
+  baris.jumlah += jumlah;
+  baris.subtotalOmzet = baris.jumlah * baris.hargaJual;
+  baris.subtotalHpp = baris.jumlah * baris.hargaBeli;
+  baris.subtotalLaba = baris.subtotalOmzet - baris.subtotalHpp;
 
   renderKeranjang();
-  showAlert(`${barang.nama} x${jumlah} ditambahkan ke keranjang`, "success");
+  showAlert(`${nama} x${jumlah} ditambahkan ke keranjang`, "success");
 }
 
-function hapusDariKeranjang(barangId) {
-  keranjang = keranjang.filter((k) => k.barangId !== barangId);
+// Total jumlah per barang (beberapa varian bisa memakai barang yang sama)
+function jumlahPerBarang(items) {
+  const total = new Map();
+  items.forEach((i) => {
+    if (!i.barangId) return;
+    total.set(i.barangId, (total.get(i.barangId) || 0) + i.jumlah);
+  });
+  return total;
+}
+
+function hapusDariKeranjang(kunci) {
+  keranjang = keranjang.filter((k) => k.kunci !== kunci);
   renderKeranjang();
 }
 
@@ -382,7 +421,7 @@ function renderKeranjang() {
             <td>${formatRupiah(k.hargaBeli)}</td>
             <td>${formatRupiah(k.subtotalOmzet)}</td>
             <td>
-                <button class="btn btn-danger btn-small" onclick="hapusDariKeranjang(${k.barangId})">✖</button>
+                <button class="btn btn-danger btn-small" onclick="hapusDariKeranjang('${k.kunci}')">✖</button>
             </td>
         </tr>
     `,
@@ -481,11 +520,11 @@ async function simpanTransaksi() {
     if (errItems) throw errItems;
 
     // 3. Update stok_terjual + nilai_stok
-    for (const k of keranjang) {
-      const barang = dataStok.find((b) => b.id === k.barangId);
+    for (const [barangId, jumlah] of jumlahPerBarang(keranjang)) {
+      const barang = dataStok.find((b) => b.id === barangId);
       if (!barang) continue;
 
-      const stokTerjualBaru = barang.stokTerjual + k.jumlah;
+      const stokTerjualBaru = barang.stokTerjual + jumlah;
       const sisaBaru = barang.stokAwal - stokTerjualBaru;
       const nilaiStokBaru = sisaBaru * barang.hargaBeli; // ← HPP avg × sisa
 
@@ -538,12 +577,10 @@ async function hapusPenjualan(id) {
     if (!penjualan) throw new Error("Data tidak ditemukan");
 
     // 1. Kembalikan stok & nilai stok
-    for (const item of penjualan.items) {
-      if (!item.barangId) continue;
-
-      const barang = dataStok.find((b) => b.id === item.barangId);
+    for (const [barangId, jumlah] of jumlahPerBarang(penjualan.items)) {
+      const barang = dataStok.find((b) => b.id === barangId);
       if (barang) {
-        const stokTerjualBaru = Math.max(0, barang.stokTerjual - item.jumlah);
+        const stokTerjualBaru = Math.max(0, barang.stokTerjual - jumlah);
         const sisaBaru = barang.stokAwal - stokTerjualBaru;
         const nilaiStokBaru = sisaBaru * barang.hargaBeli;
 
@@ -668,6 +705,7 @@ function renderTabelStok() {
         <td>${formatRupiah(item.nilaiStok || 0)}</td>
         <td><span class="badge ${badgeClass}">${status}</span></td>
         <td>
+            <button class="btn btn-primary btn-small" onclick="bukaModalVarian(${item.id})">Varian (${dataVarian.filter((v) => v.barangId === item.id).length})</button>
             <button class="btn btn-danger btn-small" onclick="hapusStok(${item.id})">Hapus</button>
         </td>
     </tr>
@@ -920,12 +958,148 @@ function renderDropdownBarang() {
     const sisa = item.stokAwal - item.stokTerjual;
     const option = document.createElement("option");
     option.value = item.id;
-    option.textContent = `${item.nama} (Sisa: ${sisa} pcs) - ${formatRupiah(item.hargaJual)}`;
+    const punyaVarian = dataVarian.some((v) => v.barangId === item.id);
+    const harga = punyaVarian ? "pilih varian" : formatRupiah(item.hargaJual);
+    option.textContent = `${item.nama} (Sisa: ${sisa} pcs) - ${harga}`;
     option.disabled = sisa <= 0;
     select.appendChild(option);
   });
 
   if (currentValue) select.value = currentValue;
+  renderDropdownVarian();
+}
+
+function renderDropdownVarian() {
+  const grup = document.getElementById("grupVarian");
+  const select = document.getElementById("pilihVarian");
+  if (!grup || !select) return;
+
+  const barangId = parseInt(document.getElementById("pilihBarang").value);
+  const daftar = dataVarian.filter((v) => v.barangId === barangId);
+  const currentValue = select.value;
+
+  select.innerHTML = '<option value="">-- Pilih Varian --</option>';
+  daftar.forEach((v) => {
+    const option = document.createElement("option");
+    option.value = v.id;
+    option.textContent = `${v.nama} - ${formatRupiah(v.hargaJual)}`;
+    select.appendChild(option);
+  });
+
+  if (daftar.some((v) => String(v.id) === currentValue)) {
+    select.value = currentValue;
+  }
+  grup.style.display = daftar.length > 0 ? "block" : "none";
+}
+
+// ==================== KELOLA VARIAN ====================
+let varianBarangId = null;
+let sedangMenyimpanVarian = false;
+
+function pesanVarian(teks) {
+  document.getElementById("varianPesan").textContent = teks;
+}
+
+function bukaModalVarian(barangId) {
+  varianBarangId = barangId;
+  document.getElementById("formVarian").reset();
+  pesanVarian("");
+  renderDaftarVarian();
+  document.getElementById("modalVarian").style.display = "flex";
+}
+
+function tutupModalVarian() {
+  document.getElementById("modalVarian").style.display = "none";
+}
+
+function renderDaftarVarian() {
+  const barang = dataStok.find((b) => b.id === varianBarangId);
+  if (!barang) return;
+
+  document.getElementById("varianNamaBarang").textContent =
+    `${barang.nama} (HPP bahan: ${formatRupiah(barang.hargaBeli)})`;
+
+  const daftar = dataVarian.filter((v) => v.barangId === varianBarangId);
+  document.getElementById("tabelVarian").innerHTML = daftar.length
+    ? daftar
+        .map(
+          (v) => `
+        <tr>
+          <td><strong>${escapeHtml(v.nama)}</strong></td>
+          <td>${formatRupiah(v.hargaJual)}</td>
+          <td>${formatRupiah(v.biayaTambahan)}</td>
+          <td><button type="button" class="btn btn-danger btn-small" onclick="hapusVarian(${v.id})">Hapus</button></td>
+        </tr>`,
+        )
+        .join("")
+    : '<tr><td colspan="4">Belum ada varian.</td></tr>';
+}
+
+async function simpanVarian(nama, hargaJual, biayaTambahan) {
+  if (sedangMenyimpanVarian) return;
+
+  const barang = dataStok.find((b) => b.id === varianBarangId);
+  if (!barang) return;
+
+  const daftar = dataVarian.filter((v) => v.barangId === barang.id);
+  if (!nama || !(hargaJual > 0) || !(biayaTambahan >= 0)) {
+    pesanVarian("Isi nama dan harga dengan benar.");
+    return;
+  }
+  if (daftar.some((v) => v.nama.toLowerCase() === nama.toLowerCase())) {
+    pesanVarian("Nama varian sudah ada.");
+    return;
+  }
+  if (hargaJual < Number(barang.hargaBeli) + biayaTambahan) {
+    pesanVarian("Harga jual di bawah modal (HPP bahan + biaya tambahan).");
+    return;
+  }
+
+  sedangMenyimpanVarian = true;
+  try {
+    const { error } = await supabaseClient.from("varian_jual").insert({
+      barang_id: barang.id,
+      nama_varian: nama,
+      harga_jual: hargaJual,
+      biaya_tambahan: biayaTambahan,
+      urutan: daftar.reduce((max, v) => Math.max(max, v.urutan), 0) + 1,
+    });
+
+    if (error) throw error;
+
+    document.getElementById("formVarian").reset();
+    pesanVarian(`Varian "${nama}" tersimpan.`);
+    await loadDataFromSupabase();
+    renderDaftarVarian();
+  } catch (err) {
+    console.error("Error simpan varian:", err);
+    pesanVarian("Gagal menyimpan: " + err.message);
+  } finally {
+    sedangMenyimpanVarian = false;
+  }
+}
+
+async function hapusVarian(id) {
+  if (!confirm("Yakin hapus varian ini? Riwayat penjualan tetap tersimpan."))
+    return;
+
+  try {
+    const { error } = await supabaseClient
+      .from("varian_jual")
+      .delete()
+      .eq("id", id);
+
+    if (error) throw error;
+
+    keranjang = keranjang.filter((k) => k.kunci !== `${varianBarangId}-${id}`);
+    renderKeranjang();
+    pesanVarian("Varian dihapus.");
+    await loadDataFromSupabase();
+    renderDaftarVarian();
+  } catch (err) {
+    console.error("Error hapus varian:", err);
+    pesanVarian("Gagal menghapus: " + err.message);
+  }
 }
 
 // ==================== TAB SWITCHING ====================
@@ -1221,10 +1395,26 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      tambahKeKeranjang(barangId, jumlah);
+      const varianId = parseInt(document.getElementById("pilihVarian").value);
+      tambahKeKeranjang(barangId, jumlah, varianId);
       document.getElementById("jumlahJual").value = "";
       document.getElementById("pilihBarang").value = "";
+      renderDropdownVarian();
     });
+
+  document
+    .getElementById("pilihBarang")
+    .addEventListener("change", renderDropdownVarian);
+
+  document.getElementById("formVarian").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const biaya = document.getElementById("varianBiaya").value;
+    simpanVarian(
+      document.getElementById("varianNama").value.trim(),
+      parseFloat(document.getElementById("varianHarga").value),
+      biaya === "" ? 0 : parseFloat(biaya),
+    );
+  });
 
   // Filter Custom Toggle
   const filterPeriode = document.getElementById("filterPeriode");
