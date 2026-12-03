@@ -171,7 +171,15 @@ async function loadDataFromSupabase() {
 }
 
 // ==================== SIMPAN STOK ====================
+let sedangMenyimpanStok = false;
+
 async function simpanStok(nama, hargaBeli, hargaJual, jumlah, tanggal) {
+  if (sedangMenyimpanStok) return;
+
+  const tombol = document.querySelector('#formStok button[type="submit"]');
+  sedangMenyimpanStok = true;
+  if (tombol) tombol.disabled = true;
+
   try {
     const existing = dataStok.find(
       (item) => item.nama.toLowerCase() === nama.toLowerCase(),
@@ -267,6 +275,9 @@ async function simpanStok(nama, hargaBeli, hargaJual, jumlah, tanggal) {
   } catch (err) {
     console.error("Error simpan stok:", err);
     showAlert("Gagal menyimpan stok!", "error");
+  } finally {
+    sedangMenyimpanStok = false;
+    if (tombol) tombol.disabled = false;
   }
 }
 
@@ -716,6 +727,23 @@ async function hapusStokMasuk(id) {
 
     // Tolak kalau sebagian barang dari kulakan ini sudah terjual
     const barangTerkait = dataStok.find((b) => b.id === item.barangId);
+
+    // Barang sudah dihapus: riwayat yang pernah ada penjualannya harus tetap ada
+    const pernahTerjual = dataPenjualan.some((p) =>
+      p.items.some(
+        (i) =>
+          (item.barangId && i.barangId === item.barangId) ||
+          i.namaBarang.toLowerCase() === item.namaBarang.toLowerCase(),
+      ),
+    );
+    if (!barangTerkait && pernahTerjual) {
+      showAlert(
+        "Tidak bisa dihapus: barang ini pernah terjual, riwayat modalnya harus disimpan.",
+        "error",
+      );
+      return;
+    }
+
     if (barangTerkait) {
       const sisa = barangTerkait.stokAwal - barangTerkait.stokTerjual;
       if (item.jumlah > sisa) {
