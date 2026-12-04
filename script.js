@@ -1044,6 +1044,48 @@ function cekGantiHari() {
   renderDashboard();
 }
 
+// ==================== LOGIN ====================
+// Yang melindungi data adalah aturan RLS di database (keamanan.sql)
+function tampilkanAplikasi(sudahLogin) {
+  document.getElementById("layarLogin").style.display = sudahLogin
+    ? "none"
+    : "flex";
+  document.getElementById("aplikasi").style.display = sudahLogin
+    ? "block"
+    : "none";
+}
+
+async function cekLogin() {
+  const { data } = await supabaseClient.auth.getSession();
+  tampilkanAplikasi(!!data.session);
+  if (data.session) await loadDataFromSupabase();
+}
+
+async function masuk(e) {
+  e.preventDefault();
+  const pesan = document.getElementById("loginPesan");
+  pesan.textContent = "Memeriksa...";
+
+  const { error } = await supabaseClient.auth.signInWithPassword({
+    email: document.getElementById("loginEmail").value.trim(),
+    password: document.getElementById("loginPassword").value,
+  });
+
+  if (error) {
+    pesan.textContent = "Gagal masuk: " + error.message;
+    return;
+  }
+
+  pesan.textContent = "";
+  document.getElementById("formLogin").reset();
+  await cekLogin();
+}
+
+async function keluar() {
+  await supabaseClient.auth.signOut();
+  location.reload(); // bersihkan data yang masih ada di layar
+}
+
 // ==================== EXPORT EXCEL ====================
 function tanggalMundur(hari) {
   const d = new Date();
@@ -1411,8 +1453,9 @@ document.addEventListener("DOMContentLoaded", () => {
     .addEventListener("change", gantiLabelSesuai);
   setInterval(cekGantiHari, 60 * 1000);
 
-  // Initial load
-  loadDataFromSupabase();
+  // Data baru dimuat setelah login
+  document.getElementById("formLogin").addEventListener("submit", masuk);
+  cekLogin();
 });
 
 // ==================== MODAL HPP ====================
