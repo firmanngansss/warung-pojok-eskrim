@@ -161,6 +161,7 @@
                 <div class="tab-container">
                     <button class="tab active" onclick="switchTab('stok', this)">📦 Daftar Stok</button>
                     <button class="tab" onclick="switchTab('stokMasuk', this)">📥 Riwayat Stok Masuk</button>
+                    <button class="tab" onclick="switchTab('penyesuaian', this)">🧊 Penyesuaian Stok</button>
                     <button class="tab" onclick="switchTab('penjualan', this)">📊 Riwayat Penjualan</button>
                     <button class="tab" onclick="switchTab('laporan', this)">📈 Laporan Harian</button>
                     <button class="tab" onclick="switchTab('bukuHpp', this)">💰 Buku HPP</button>
@@ -188,6 +189,21 @@
                     </div>
                     <div class="empty-state" id="emptyStok">
                         <p>Belum ada data stok. Silakan input stok masuk terlebih dahulu.</p>
+                    </div>
+                </div>
+
+                <!-- Tab Penyesuaian Stok -->
+                <div id="tab-penyesuaian" class="tab-content">
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr><th>Tanggal</th><th>Barang</th><th>Jenis</th><th>Jumlah</th><th>Kerugian</th><th>Aksi</th></tr>
+                            </thead>
+                            <tbody id="tabelPenyesuaian"></tbody>
+                        </table>
+                    </div>
+                    <div class="empty-state" id="emptyPenyesuaian">
+                        <p>Belum ada penyesuaian. Pakai tombol "Sesuaikan" di Daftar Stok.</p>
                     </div>
                 </div>
 
@@ -268,6 +284,8 @@
                                     <th>Total HPP</th>
                                     <th>Laba</th>
                                     <th>Margin</th>
+                                    <th>Kerugian</th>
+                                    <th>Laba Bersih</th>
                                 </tr>
                             </thead>
                             <tbody id="tabelLaporan"></tbody>
@@ -399,6 +417,40 @@
             <div style="display:flex; gap:10px;">
                 <button type="button" class="btn btn-danger" onclick="tutupModalVarian()">Tutup</button>
                 <button type="submit" class="btn btn-success">💾 Simpan Varian</button>
+            </div>
+        </form>
+    </div>
+</div>
+<div id="modalSesuai" class="modal-overlay" style="display:none;">
+    <div class="modal-box">
+        <h3>🧊 Penyesuaian Stok</h3>
+        <p id="sesuaiNamaBarang" style="margin:8px 0;"></p>
+        <form id="formSesuai">
+            <div class="form-group">
+                <label>Jenis</label>
+                <select id="sesuaiJenis">
+                    <option value="rusak">Rusak / cair</option>
+                    <option value="kedaluwarsa">Kedaluwarsa</option>
+                    <option value="konsumsi">Konsumsi sendiri</option>
+                    <option value="opname">Stok opname</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label id="sesuaiLabelJumlah">Jumlah yang berkurang</label>
+                <input type="number" id="sesuaiJumlah" min="0" required>
+            </div>
+            <div class="form-group">
+                <label>Tanggal</label>
+                <input type="date" id="sesuaiTanggal" required>
+            </div>
+            <div class="form-group">
+                <label>Catatan (opsional)</label>
+                <input type="text" id="sesuaiCatatan">
+            </div>
+            <p id="sesuaiPesan" style="margin-bottom:10px;"></p>
+            <div style="display:flex; gap:10px;">
+                <button type="button" class="btn btn-danger" onclick="tutupModalSesuai()">Batal</button>
+                <button type="submit" class="btn btn-success">💾 Simpan</button>
             </div>
         </form>
     </div>

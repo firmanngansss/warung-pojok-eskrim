@@ -1,6 +1,7 @@
 // ==================== STATE ====================
 let dataStok = [];
 let dataVarian = [];
+let dataPenyesuaian = [];
 let dataPenjualan = [];
 let keranjang = [];
 let dataStokMasuk = [];
@@ -15,7 +16,7 @@ function getTodayLocal() {
   return local.toISOString().split("T")[0];
 }
 
-const today = getTodayLocal();
+let today = getTodayLocal();
 
 // ==================== UTILITIES ====================
 function formatRupiah(angka) {
@@ -205,6 +206,27 @@ async function loadDataFromSupabase() {
       hargaJual: Number(v.harga_jual),
       biayaTambahan: Number(v.biaya_tambahan || 0),
       urutan: v.urutan || 0,
+    }));
+
+    // Load penyesuaian stok (gagal kalau penyesuaian.sql belum dijalankan)
+    const { data: sesuaiData, error: errSesuai } = await ambilSemua(() =>
+      supabaseClient
+        .from("penyesuaian_stok")
+        .select("*")
+        .order("tanggal", { ascending: false })
+        .order("id", { ascending: false }),
+    );
+
+    if (errSesuai) console.warn("Gagal memuat penyesuaian:", errSesuai);
+
+    dataPenyesuaian = (sesuaiData || []).map((a) => ({
+      id: a.id,
+      namaBarang: a.nama_barang,
+      jenis: a.jenis,
+      jumlah: a.jumlah,
+      nilai: Number(a.nilai),
+      catatan: a.catatan || "",
+      tanggal: a.tanggal,
     }));
 
     hitungSaldoHpp();
@@ -463,6 +485,7 @@ function renderAll() {
   renderDashboard();
   renderTabelStok();
   renderTabelStokMasuk();
+  renderTabelPenyesuaian();
   renderTabelPenjualan();
   renderTabelLaporan();
   renderHppRealtime(); // ← BARU
@@ -545,6 +568,7 @@ function renderTabelStok() {
         <td><span class="badge ${badgeClass}">${status}</span></td>
         <td>
             <button class="btn btn-primary btn-small" onclick="bukaModalVarian(${item.id})">Varian (${dataVarian.filter((v) => v.barangId === item.id).length})</button>
+            <button class="btn btn-success btn-small" onclick="bukaModalSesuai(${item.id})">Sesuaikan</button>
             <button class="btn btn-danger btn-small" onclick="hapusStok(${item.id})">Hapus</button>
         </td>
     </tr>
@@ -653,7 +677,9 @@ function renderTabelLaporan() {
 
   const penjualanPeriode = getFilteredData();
 
-  if (penjualanPeriode.length === 0) {
+  const sesuaiPeriode = dataPenyesuaian.filter((a) => dalamRentang(a.tanggal));
+
+  if (penjualanPeriode.length === 0 && sesuaiPeriode.length === 0) {
     tbody.innerHTML = "";
     empty.style.display = "block";
     return;
@@ -678,6 +704,17 @@ function renderTabelLaporan() {
     laporan[p.tanggal].laba += Number(p.totalLaba); // FIXED: totalLaba, bukan laba
   });
 
+  sesuaiPeriode.forEach((a) => {
+    laporan[a.tanggal] = laporan[a.tanggal] || {
+      tanggal: a.tanggal,
+      transaksi: 0,
+      omzet: 0,
+      hpp: 0,
+      laba: 0,
+    };
+    laporan[a.tanggal].rugi = (laporan[a.tanggal].rugi || 0) + a.nilai;
+  });
+
   const sorted = Object.values(laporan).sort(
     (a, b) => new Date(b.tanggal) - new Date(a.tanggal),
   );
@@ -688,9 +725,10 @@ function renderTabelLaporan() {
       acc.omzet += l.omzet;
       acc.hpp += l.hpp;
       acc.laba += l.laba;
+      acc.rugi += l.rugi || 0;
       return acc;
     },
-    { transaksi: 0, omzet: 0, hpp: 0, laba: 0 },
+    { transaksi: 0, omzet: 0, hpp: 0, laba: 0, rugi: 0 },
   );
 
   let html = sorted
@@ -704,6 +742,8 @@ function renderTabelLaporan() {
                 <td class="hpp-cell">${formatRupiah(l.hpp)}</td>
                 <td class="${l.laba >= 0 ? "profit-positive" : "profit-negative"}">${formatRupiah(l.laba)}</td>
                 <td>${margin.toFixed(1)}%</td>
+                <td class="hpp-cell">${formatRupiah(l.rugi || 0)}</td>
+                <td class="${l.laba - (l.rugi || 0) >= 0 ? "profit-positive" : "profit-negative"}">${formatRupiah(l.laba - (l.rugi || 0))}</td>
             </tr>
         `;
     })
@@ -719,6 +759,8 @@ function renderTabelLaporan() {
             <td><strong>${formatRupiah(grandTotal.hpp)}</strong></td>
             <td class="${grandTotal.laba >= 0 ? "profit-positive" : "profit-negative"}"><strong>${formatRupiah(grandTotal.laba)}</strong></td>
             <td><strong>${totalMargin.toFixed(1)}%</strong></td>
+            <td><strong>${formatRupiah(grandTotal.rugi)}</strong></td>
+            <td class="${grandTotal.laba - grandTotal.rugi >= 0 ? "profit-positive" : "profit-negative"}"><strong>${formatRupiah(grandTotal.laba - grandTotal.rugi)}</strong></td>
         </tr>
     `;
 
@@ -893,6 +935,115 @@ function switchTab(tabName, el) {
   document.getElementById("tab-" + tabName).classList.add("active");
 }
 
+// ==================== PENYESUAIAN STOK ====================
+const LABEL_JENIS = {
+  rusak: "Rusak / cair",
+  kedaluwarsa: "Kedaluwarsa",
+  konsumsi: "Konsumsi sendiri",
+  opname: "Stok opname",
+};
+let sesuaiBarangId = null;
+let sedangMenyesuaikan = false;
+
+function bukaModalSesuai(barangId) {
+  const barang = dataStok.find((b) => b.id === barangId);
+  if (!barang) return;
+  sesuaiBarangId = barangId;
+  document.getElementById("formSesuai").reset();
+  document.getElementById("sesuaiTanggal").value = getTodayLocal();
+  document.getElementById("sesuaiNamaBarang").textContent =
+    `${barang.nama} (sisa di sistem: ${barang.stokAwal - barang.stokTerjual} pcs)`;
+  document.getElementById("sesuaiPesan").textContent = "";
+  gantiLabelSesuai();
+  document.getElementById("modalSesuai").style.display = "flex";
+}
+
+function tutupModalSesuai() {
+  document.getElementById("modalSesuai").style.display = "none";
+}
+
+function gantiLabelSesuai() {
+  const opname = document.getElementById("sesuaiJenis").value === "opname";
+  document.getElementById("sesuaiLabelJumlah").textContent = opname
+    ? "Jumlah fisik di rak (hasil hitung)"
+    : "Jumlah yang berkurang";
+}
+
+async function simpanPenyesuaian() {
+  if (sedangMenyesuaikan) return;
+  sedangMenyesuaikan = true;
+
+  try {
+    const { error } = await supabaseClient.rpc("sesuaikan_stok", {
+      p_barang_id: sesuaiBarangId,
+      p_jenis: document.getElementById("sesuaiJenis").value,
+      p_jumlah: parseInt(document.getElementById("sesuaiJumlah").value),
+      p_tanggal: document.getElementById("sesuaiTanggal").value,
+      p_catatan: document.getElementById("sesuaiCatatan").value,
+    });
+    if (error) throw error;
+
+    tutupModalSesuai();
+    showAlert("Penyesuaian stok tersimpan!");
+    await loadDataFromSupabase();
+  } catch (err) {
+    console.error("Error penyesuaian:", err);
+    document.getElementById("sesuaiPesan").textContent =
+      "Gagal menyimpan: " + err.message;
+  } finally {
+    sedangMenyesuaikan = false;
+  }
+}
+
+async function hapusPenyesuaian(id) {
+  if (!confirm("Batalkan penyesuaian ini? Stok akan dikembalikan.")) return;
+
+  try {
+    const { error } = await supabaseClient.rpc("hapus_penyesuaian", {
+      p_id: id,
+    });
+    if (error) throw error;
+
+    showAlert("Penyesuaian dibatalkan!");
+    await loadDataFromSupabase();
+  } catch (err) {
+    console.error("Error batal penyesuaian:", err);
+    showAlert(`Gagal membatalkan: ${err.message}`, "error");
+  }
+}
+
+function renderTabelPenyesuaian() {
+  const tbody = document.getElementById("tabelPenyesuaian");
+  document.getElementById("emptyPenyesuaian").style.display =
+    dataPenyesuaian.length ? "none" : "block";
+
+  tbody.innerHTML = dataPenyesuaian
+    .map(
+      (a) => `
+        <tr>
+            <td>${formatTanggal(a.tanggal)}</td>
+            <td><strong>${escapeHtml(a.namaBarang)}</strong></td>
+            <td>${LABEL_JENIS[a.jenis]}<br><small>${escapeHtml(a.catatan)}</small></td>
+            <td>${a.jumlah > 0 ? "-" : "+"}${Math.abs(a.jumlah)} pcs</td>
+            <td class="${a.nilai > 0 ? "profit-negative" : "profit-positive"}">${formatRupiah(a.nilai)}</td>
+            <td><button class="btn btn-danger btn-small" onclick="hapusPenyesuaian(${a.id})">Batal</button></td>
+        </tr>`,
+    )
+    .join("");
+}
+
+// Ganti tanggal default kalau halaman dibiarkan terbuka lewat tengah malam
+function cekGantiHari() {
+  const sekarang = getTodayLocal();
+  if (sekarang === today) return;
+  ["tanggalStok", "tanggalJual"].forEach((id) => {
+    const input = document.getElementById(id);
+    if (input.value === today) input.value = sekarang;
+  });
+  today = sekarang;
+  renderDashboard();
+}
+
 // ==================== EXPORT EXCEL ====================
 function tanggalMundur(hari) {
   const d = new Date();
@@ -940,7 +1091,15 @@ function exportKeExcel() {
     const masukFiltered = dataStokMasuk.filter((m) => dalamRentang(m.tanggal));
     const adaMutasi = dataHppLedger.some((h) => dalamRentang(h.tanggal));
 
-    if (dataFiltered.length === 0 && masukFiltered.length === 0 && !adaMutasi) {
+    const sesuaiFiltered = dataPenyesuaian.filter((a) => dalamRentang(a.tanggal));
+    const totalRugi = sesuaiFiltered.reduce((s, a) => s + a.nilai, 0);
+
+    if (
+      dataFiltered.length === 0 &&
+      masukFiltered.length === 0 &&
+      sesuaiFiltered.length === 0 &&
+      !adaMutasi
+    ) {
       showAlert("Tidak ada data untuk di-export!", "error");
       return;
     }
@@ -963,6 +1122,8 @@ function exportKeExcel() {
       ["Total HPP", totalHpp],
       ["Total Laba", totalLaba],
       ["Margin (%)", Number(margin.toFixed(2))],
+      ["Kerugian / Penyesuaian Stok", totalRugi],
+      ["Laba Bersih", totalLaba - totalRugi],
       [],
       ["Dicetak pada", new Date().toLocaleString("id-ID")],
     ];
@@ -1118,6 +1279,21 @@ function exportKeExcel() {
     XLSX.utils.book_append_sheet(wb, wsStokMasuk, "Stok Masuk");
     XLSX.utils.book_append_sheet(wb, wsHpp, "Mutasi HPP");
 
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        sesuaiFiltered.map((a) => ({
+          Tanggal: a.tanggal,
+          "Nama Barang": a.namaBarang,
+          Jenis: LABEL_JENIS[a.jenis],
+          "Stok Berkurang": a.jumlah,
+          Kerugian: a.nilai,
+          Catatan: a.catatan,
+        })),
+      ),
+      "Penyesuaian",
+    );
+
     const namaFile = `laporan-warung-${getTodayLocal()}.xlsx`;
     XLSX.writeFile(wb, namaFile);
 
@@ -1225,6 +1401,15 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById(id).addEventListener("change", renderTabelLaporan),
     );
   }
+
+  document.getElementById("formSesuai").addEventListener("submit", (e) => {
+    e.preventDefault();
+    simpanPenyesuaian();
+  });
+  document
+    .getElementById("sesuaiJenis")
+    .addEventListener("change", gantiLabelSesuai);
+  setInterval(cekGantiHari, 60 * 1000);
 
   // Initial load
   loadDataFromSupabase();
