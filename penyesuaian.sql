@@ -14,12 +14,9 @@ create table if not exists public.penyesuaian_stok (
   created_at timestamptz default now()
 );
 
--- Aplikasi belum punya login, jadi aksesnya dibuka untuk key publik
+-- Hak akses diatur oleh keamanan.sql (jalankan setelah file ini)
 alter table public.penyesuaian_stok enable row level security;
-drop policy if exists akses_aplikasi on public.penyesuaian_stok;
-create policy akses_aplikasi on public.penyesuaian_stok
-  for all to anon, authenticated using (true) with check (true);
-grant select, insert, update, delete on public.penyesuaian_stok to anon, authenticated;
+grant select, insert, update, delete on public.penyesuaian_stok to authenticated;
 
 -- Untuk opname, p_jumlah = hasil hitung fisik. Selain itu = jumlah yang hilang.
 create or replace function public.sesuaikan_stok(
