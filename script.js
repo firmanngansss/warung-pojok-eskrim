@@ -567,9 +567,11 @@ function renderTabelStok() {
         <td>${formatRupiah(item.nilaiStok || 0)}</td>
         <td><span class="badge ${badgeClass}">${status}</span></td>
         <td>
-            <button class="btn btn-primary btn-small" onclick="bukaModalVarian(${item.id})">Varian (${dataVarian.filter((v) => v.barangId === item.id).length})</button>
-            <button class="btn btn-success btn-small" onclick="bukaModalSesuai(${item.id})">Sesuaikan</button>
-            <button class="btn btn-danger btn-small" onclick="hapusStok(${item.id})">Hapus</button>
+            <div class="aksi-stok">
+              <button class="btn btn-primary btn-small" onclick="bukaModalVarian(${item.id})">Varian (${dataVarian.filter((v) => v.barangId === item.id).length})</button>
+              <button class="btn btn-success btn-small" onclick="bukaModalSesuai(${item.id})">Sesuaikan</button>
+              <button class="btn btn-danger btn-small" onclick="hapusStok(${item.id})">Hapus</button>
+            </div>
         </td>
     </tr>
 `;
