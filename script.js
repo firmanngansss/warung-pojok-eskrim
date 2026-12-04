@@ -74,29 +74,52 @@ function hitungSaldoHpp() {
 }
 
 // ==================== LOAD DATA DARI SUPABASE ====================
+// Supabase membatasi jumlah baris per query, jadi diambil bertahap sampai habis
+async function ambilSemua(buatQuery) {
+  const semua = [];
+  while (true) {
+    const { data, error } = await buatQuery().range(
+      semua.length,
+      semua.length + 999,
+    );
+    if (error) return { data: null, error };
+    if (!data || data.length === 0) return { data: semua, error: null };
+    semua.push(...data);
+  }
+}
+
 async function loadDataFromSupabase() {
   try {
     // Load stok
-    const { data: stokData, error: errStok } = await supabaseClient
-      .from("stok")
-      .select("*")
-      .order("nama", { ascending: true });
+    const { data: stokData, error: errStok } = await ambilSemua(() =>
+      supabaseClient
+        .from("stok")
+        .select("*")
+        .order("nama", { ascending: true })
+        .order("id", { ascending: true }),
+    );
 
     if (errStok) throw errStok;
 
     // Load penjualan + items (relasi)
-    const { data: jualData, error: errJual } = await supabaseClient
-      .from("penjualan")
-      .select("*, penjualan_item(*)")
-      .order("tanggal", { ascending: false });
+    const { data: jualData, error: errJual } = await ambilSemua(() =>
+      supabaseClient
+        .from("penjualan")
+        .select("*, penjualan_item(*)")
+        .order("tanggal", { ascending: false })
+        .order("id", { ascending: false }),
+    );
 
     if (errJual) throw errJual;
 
     // Load stok masuk (history)
-    const { data: masukData, error: errMasuk } = await supabaseClient
-      .from("stok_masuk")
-      .select("*")
-      .order("tanggal", { ascending: false });
+    const { data: masukData, error: errMasuk } = await ambilSemua(() =>
+      supabaseClient
+        .from("stok_masuk")
+        .select("*")
+        .order("tanggal", { ascending: false })
+        .order("id", { ascending: false }),
+    );
 
     if (errMasuk) throw errMasuk;
 
@@ -144,11 +167,13 @@ async function loadDataFromSupabase() {
     }));
 
     // Load HPP ledger
-    const { data: hppData, error: errHpp } = await supabaseClient
-      .from("hpp_ledger")
-      .select("*")
-      .order("tanggal", { ascending: false })
-      .order("id", { ascending: false });
+    const { data: hppData, error: errHpp } = await ambilSemua(() =>
+      supabaseClient
+        .from("hpp_ledger")
+        .select("*")
+        .order("tanggal", { ascending: false })
+        .order("id", { ascending: false }),
+    );
 
     if (errHpp) throw errHpp;
 
@@ -163,10 +188,13 @@ async function loadDataFromSupabase() {
     }));
 
     // Load varian jual (kalau gagal, aplikasi tetap jalan tanpa varian)
-    const { data: varianData, error: errVarian } = await supabaseClient
-      .from("varian_jual")
-      .select("*")
-      .order("urutan", { ascending: true });
+    const { data: varianData, error: errVarian } = await ambilSemua(() =>
+      supabaseClient
+        .from("varian_jual")
+        .select("*")
+        .order("urutan", { ascending: true })
+        .order("id", { ascending: true }),
+    );
 
     if (errVarian) console.warn("Gagal memuat varian:", errVarian);
 
@@ -602,7 +630,10 @@ function renderTabelPenjualan() {
       (p) => `
         <tr>
             <td>${formatTanggal(p.tanggal)}</td>
-            <td><strong>${p.kodeNota}</strong></td>
+            <td>
+                <strong>${p.kodeNota}</strong>
+                ${p.items.map((i) => `<br><small>${escapeHtml(i.namaBarang)} x${i.jumlah}</small>`).join("")}
+            </td>
             <td>${p.jumlahItem} item</td>
             <td>${formatRupiah(p.totalOmzet)}</td>
             <td>${formatRupiah(p.totalHpp)}</td>
@@ -620,7 +651,9 @@ function renderTabelLaporan() {
   const tbody = document.getElementById("tabelLaporan");
   const empty = document.getElementById("emptyLaporan");
 
-  if (dataPenjualan.length === 0) {
+  const penjualanPeriode = getFilteredData();
+
+  if (penjualanPeriode.length === 0) {
     tbody.innerHTML = "";
     empty.style.display = "block";
     return;
@@ -629,7 +662,7 @@ function renderTabelLaporan() {
   empty.style.display = "none";
 
   const laporan = {};
-  dataPenjualan.forEach((p) => {
+  penjualanPeriode.forEach((p) => {
     if (!laporan[p.tanggal]) {
       laporan[p.tanggal] = {
         tanggal: p.tanggal,
@@ -680,7 +713,7 @@ function renderTabelLaporan() {
     grandTotal.omzet > 0 ? (grandTotal.laba / grandTotal.omzet) * 100 : 0;
   html += `
         <tr class="total-row">
-            <td><strong>🎯 TOTAL SEMUA</strong></td>
+            <td><strong>🎯 TOTAL PERIODE</strong></td>
             <td><strong>${grandTotal.transaksi} transaksi</strong></td>
             <td><strong>${formatRupiah(grandTotal.omzet)}</strong></td>
             <td><strong>${formatRupiah(grandTotal.hpp)}</strong></td>
@@ -861,32 +894,38 @@ function switchTab(tabName, el) {
 }
 
 // ==================== EXPORT EXCEL ====================
-function getFilteredData() {
+function tanggalMundur(hari) {
+  const d = new Date();
+  d.setDate(d.getDate() - hari);
+  const lokal = new Date(d.getTime() - d.getTimezoneOffset() * 60 * 1000);
+  return lokal.toISOString().split("T")[0];
+}
+
+// Rentang tanggal sesuai pilihan periode ("" artinya tanpa batas)
+function getRentang() {
   const periode = document.getElementById("filterPeriode").value;
-  const today = getTodayLocal();
+  const hariIni = getTodayLocal();
 
-  let dataFiltered = [...dataPenjualan];
-
-  if (periode === "today") {
-    dataFiltered = dataFiltered.filter((p) => p.tanggal === today);
-  } else if (periode === "7days") {
-    const tgl = new Date();
-    tgl.setDate(tgl.getDate() - 7);
-    const batas = tgl.toISOString().split("T")[0];
-    dataFiltered = dataFiltered.filter((p) => p.tanggal >= batas);
-  } else if (periode === "30days") {
-    const tgl = new Date();
-    tgl.setDate(tgl.getDate() - 30);
-    const batas = tgl.toISOString().split("T")[0];
-    dataFiltered = dataFiltered.filter((p) => p.tanggal >= batas);
-  } else if (periode === "custom") {
-    const mulai = document.getElementById("filterMulai").value;
-    const akhir = document.getElementById("filterAkhir").value;
-    if (mulai) dataFiltered = dataFiltered.filter((p) => p.tanggal >= mulai);
-    if (akhir) dataFiltered = dataFiltered.filter((p) => p.tanggal <= akhir);
+  if (periode === "today") return { mulai: hariIni, akhir: hariIni };
+  // "7 hari terakhir" sudah termasuk hari ini
+  if (periode === "7days") return { mulai: tanggalMundur(6), akhir: hariIni };
+  if (periode === "30days") return { mulai: tanggalMundur(29), akhir: hariIni };
+  if (periode === "custom") {
+    return {
+      mulai: document.getElementById("filterMulai").value,
+      akhir: document.getElementById("filterAkhir").value,
+    };
   }
+  return { mulai: "", akhir: "" };
+}
 
-  return dataFiltered;
+function dalamRentang(tanggal) {
+  const { mulai, akhir } = getRentang();
+  return (!mulai || tanggal >= mulai) && (!akhir || tanggal <= akhir);
+}
+
+function getFilteredData() {
+  return dataPenjualan.filter((p) => dalamRentang(p.tanggal));
 }
 
 function exportKeExcel() {
@@ -898,7 +937,10 @@ function exportKeExcel() {
 
     const dataFiltered = getFilteredData();
 
-    if (dataFiltered.length === 0) {
+    const masukFiltered = dataStokMasuk.filter((m) => dalamRentang(m.tanggal));
+    const adaMutasi = dataHppLedger.some((h) => dalamRentang(h.tanggal));
+
+    if (dataFiltered.length === 0 && masukFiltered.length === 0 && !adaMutasi) {
       showAlert("Tidak ada data untuk di-export!", "error");
       return;
     }
@@ -915,6 +957,7 @@ function exportKeExcel() {
     const ringkasanData = [
       ["RINGKASAN LAPORAN WARUNG"],
       [],
+      ["Periode", `${getRentang().mulai || "awal"} s/d ${getRentang().akhir || "sekarang"}`],
       ["Total Transaksi", dataFiltered.length],
       ["Total Omzet", totalOmzet],
       ["Total HPP", totalHpp],
@@ -1016,7 +1059,7 @@ function exportKeExcel() {
     ];
 
     // SHEET 5: STOK MASUK (history)
-    const stokMasukData = dataStokMasuk.map((m) => ({
+    const stokMasukData = masukFiltered.map((m) => ({
       Tanggal: m.tanggal,
       "Nama Barang": m.namaBarang,
       Jumlah: m.jumlah,
@@ -1041,7 +1084,7 @@ function exportKeExcel() {
     });
 
     let saldoBerjalan = 0;
-    const hppData = sortedHpp.map((h) => {
+    const semuaMutasi = sortedHpp.map((h) => {
       const isMasuk = h.tipe === "masuk" || h.tipe === "manual_masuk";
       saldoBerjalan += isMasuk ? Number(h.jumlah) : -Number(h.jumlah);
 
@@ -1054,6 +1097,8 @@ function exportKeExcel() {
         Saldo: saldoBerjalan,
       };
     });
+    // Saldo dihitung dari seluruh riwayat, baru dipotong sesuai periode
+    const hppData = semuaMutasi.filter((h) => dalamRentang(h.Tanggal));
     const wsHpp = XLSX.utils.json_to_sheet(hppData);
     wsHpp["!cols"] = [
       { wch: 12 },
@@ -1069,7 +1114,7 @@ function exportKeExcel() {
     XLSX.utils.book_append_sheet(wb, wsRingkasan, "Ringkasan");
     XLSX.utils.book_append_sheet(wb, wsDetail, "Detail Penjualan");
     XLSX.utils.book_append_sheet(wb, wsHarian, "Laporan Harian");
-    XLSX.utils.book_append_sheet(wb, wsStok, "Stok");
+    XLSX.utils.book_append_sheet(wb, wsStok, "Stok Saat Ini");
     XLSX.utils.book_append_sheet(wb, wsStokMasuk, "Stok Masuk");
     XLSX.utils.book_append_sheet(wb, wsHpp, "Mutasi HPP");
 
@@ -1174,7 +1219,11 @@ document.addEventListener("DOMContentLoaded", () => {
         mulai.style.display = "none";
         akhir.style.display = "none";
       }
+      renderTabelLaporan();
     });
+    ["filterMulai", "filterAkhir"].forEach((id) =>
+      document.getElementById(id).addEventListener("change", renderTabelLaporan),
+    );
   }
 
   // Initial load
@@ -1312,13 +1361,23 @@ function renderTabelHpp() {
     return tglCompare !== 0 ? tglCompare : a.id - b.id;
   });
 
+  // Saldo per baris dihitung dari seluruh riwayat, bukan hanya baris yang tampil
   let saldo = 0;
+  const saldoPerBaris = new Map();
+  [...dataHppLedger]
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal) || a.id - b.id)
+    .forEach((h) => {
+      const arah = h.tipe === "masuk" || h.tipe === "manual_masuk" ? 1 : -1;
+      saldo += arah * Number(h.jumlah);
+      saldoPerBaris.set(h.id, saldo);
+    });
+
   const rows = sorted
     .map((h) => {
       const isMasuk = h.tipe === "masuk" || h.tipe === "manual_masuk";
       const jumlah = Number(h.jumlah);
 
-      saldo += isMasuk ? jumlah : -jumlah;
+      const saldoBaris = saldoPerBaris.get(h.id);
 
       const isManual = h.tipe.startsWith("manual");
       const badgeClass = isMasuk
@@ -1343,7 +1402,7 @@ function renderTabelHpp() {
                 </td>
                 <td style="color:#10b981;">${isMasuk ? formatRupiah(jumlah) : "—"}</td>
                 <td style="color:#ef4444;">${!isMasuk ? formatRupiah(jumlah) : "—"}</td>
-                <td><strong>${formatRupiah(saldo)}</strong></td>
+                <td><strong>${formatRupiah(saldoBaris)}</strong></td>
                 <td>${aksi}</td>
             </tr>
         `;
