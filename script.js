@@ -199,100 +199,26 @@ async function simpanStok(nama, hargaBeli, hargaJual, jumlah, tanggal) {
   if (tombol) tombol.disabled = true;
 
   try {
-    const existing = dataStok.find(
-      (item) => item.nama.toLowerCase() === nama.toLowerCase(),
+    const { data, error } = await supabaseClient.rpc("simpan_stok", {
+      p_nama: nama,
+      p_harga_beli: hargaBeli,
+      p_harga_jual: hargaJual,
+      p_jumlah: jumlah,
+      p_tanggal: tanggal,
+    });
+
+    if (error) throw error;
+
+    showAlert(
+      data.baru
+        ? `Barang "${nama}" berhasil ditambahkan!`
+        : `Stok "${nama}" +${jumlah} pcs!\nHPP Average baru: ${formatRupiah(data.hpp)}`,
     );
-
-    let barangId;
-
-    if (existing) {
-      // === HITUNG HPP AVERAGE BARU ===
-      const sisaLama = existing.stokAwal - existing.stokTerjual;
-      const nilaiLama = sisaLama * existing.hargaBeli;
-      const nilaiBaru = jumlah * hargaBeli;
-
-      const stokBaru = existing.stokAwal + jumlah;
-      const sisaBaru = sisaLama + jumlah;
-      const hppAverageBaru =
-        sisaBaru > 0 ? (nilaiLama + nilaiBaru) / sisaBaru : hargaBeli;
-
-      const { error } = await supabaseClient
-        .from("stok")
-        .update({
-          stok_awal: stokBaru,
-          harga_beli: hppAverageBaru,
-          harga_jual: hargaJual,
-          nilai_stok: nilaiLama + nilaiBaru,
-          tanggal_update: tanggal,
-        })
-        .eq("id", existing.id);
-
-      if (error) throw error;
-      barangId = existing.id;
-
-      showAlert(
-        `Stok "${nama}" +${jumlah} pcs!\n` +
-          `HPP Average baru: ${formatRupiah(hppAverageBaru)}`,
-      );
-    } else {
-      // Barang baru — HPP = harga beli pertama
-      const { data, error } = await supabaseClient
-        .from("stok")
-        .insert({
-          nama: nama,
-          harga_beli: hargaBeli,
-          harga_jual: hargaJual,
-          stok_awal: jumlah,
-          stok_terjual: 0,
-          nilai_stok: jumlah * hargaBeli,
-          tanggal_masuk: tanggal,
-          tanggal_update: tanggal,
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-      barangId = data.id;
-      showAlert(`Barang "${nama}" berhasil ditambahkan!`);
-    }
-
-    // 1. Simpan ke history stok_masuk DULU (biar dapet ID-nya)
-    const { data: stokMasukData, error: errMasuk } = await supabaseClient
-      .from("stok_masuk")
-      .insert({
-        barang_id: barangId,
-        nama_barang: nama,
-        jumlah: jumlah,
-        harga_beli: hargaBeli,
-        harga_jual: hargaJual,
-        tanggal: tanggal,
-      })
-      .select()
-      .single();
-
-    if (errMasuk) {
-      console.warn("Gagal simpan history stok:", errMasuk);
-    }
-
-    // 2. Catat HPP keluar (pakai ID stok_masuk sebagai referensi)
-    if (stokMasukData) {
-      const totalBelanja = jumlah * hargaBeli;
-      const { error: errHpp } = await supabaseClient.from("hpp_ledger").insert({
-        tipe: "keluar",
-        referensi_id: stokMasukData.id,
-        referensi_tipe: "stok_masuk",
-        keterangan: `Kulakan ${nama} x${jumlah}`,
-        jumlah: totalBelanja,
-        tanggal: tanggal,
-      });
-
-      if (errHpp) console.warn("Gagal catat HPP keluar:", errHpp);
-    }
 
     await loadDataFromSupabase();
   } catch (err) {
     console.error("Error simpan stok:", err);
-    showAlert("Gagal menyimpan stok!", "error");
+    showAlert(`Gagal menyimpan stok: ${err.message}`, "error");
   } finally {
     sedangMenyimpanStok = false;
     if (tombol) tombol.disabled = false;
@@ -364,7 +290,7 @@ function tambahKeKeranjang(barangId, jumlah, varianId) {
 
   let baris = keranjang.find((k) => k.kunci === kunci);
   if (!baris) {
-    baris = { kunci, barangId, namaBarang: nama, jumlah: 0, hargaJual, hargaBeli };
+    baris = { kunci, barangId, varianId: varian ? varian.id : null, namaBarang: nama, jumlah: 0, hargaJual, hargaBeli };
     keranjang.push(baris);
   }
   baris.jumlah += jumlah;
@@ -461,107 +387,27 @@ async function simpanTransaksi() {
   if (tombol) tombol.disabled = true;
 
   try {
-    const totalOmzet = keranjang.reduce((s, k) => s + k.subtotalOmzet, 0);
-    const totalHpp = keranjang.reduce((s, k) => s + k.subtotalHpp, 0);
-    const totalLaba = totalOmzet - totalHpp;
-    const jumlahItem = keranjang.reduce((s, k) => s + k.jumlah, 0);
+    // Harga, HPP, stok, dan nomor nota dihitung database dalam satu paket
+    const { data, error } = await supabaseClient.rpc("simpan_penjualan", {
+      p_tanggal: tanggal,
+      p_items: keranjang.map((k) => ({
+        barang_id: k.barangId,
+        varian_id: k.varianId,
+        jumlah: k.jumlah,
+      })),
+    });
 
-    // Generate kode nota
-    const tanggalKode = tanggal.replace(/-/g, "");
-    const { data: notaHariItu, error: errNota } = await supabaseClient
-      .from("penjualan")
-      .select("kode_nota")
-      .eq("tanggal", tanggal);
-
-    if (errNota) throw errNota;
-
-    // Pakai nomor terbesar + 1, supaya tidak kembar setelah ada nota dihapus
-    const nomorTerbesar = (notaHariItu || []).reduce(
-      (max, p) => Math.max(max, parseInt(p.kode_nota.split("-").pop(), 10) || 0),
-      0,
-    );
-
-    const nomorUrut = String(nomorTerbesar + 1).padStart(3, "0");
-    const kodeNota = `TRX-${tanggalKode}-${nomorUrut}`;
-
-    // 1. Insert header penjualan
-    const { data: headerData, error: errHeader } = await supabaseClient
-      .from("penjualan")
-      .insert({
-        kode_nota: kodeNota,
-        tanggal: tanggal,
-        total_omzet: totalOmzet,
-        total_hpp: totalHpp,
-        total_laba: totalLaba,
-        jumlah_item: jumlahItem,
-      })
-      .select()
-      .single();
-
-    if (errHeader) throw errHeader;
-
-    // 2. Insert semua item
-    const itemsToInsert = keranjang.map((k) => ({
-      penjualan_id: headerData.id,
-      barang_id: k.barangId,
-      nama_barang: k.namaBarang,
-      jumlah: k.jumlah,
-      harga_jual: k.hargaJual,
-      harga_beli: k.hargaBeli,
-      subtotal_omzet: k.subtotalOmzet,
-      subtotal_hpp: k.subtotalHpp,
-      subtotal_laba: k.subtotalLaba,
-    }));
-
-    const { error: errItems } = await supabaseClient
-      .from("penjualan_item")
-      .insert(itemsToInsert);
-
-    if (errItems) throw errItems;
-
-    // 3. Update stok_terjual + nilai_stok
-    for (const [barangId, jumlah] of jumlahPerBarang(keranjang)) {
-      const barang = dataStok.find((b) => b.id === barangId);
-      if (!barang) continue;
-
-      const stokTerjualBaru = barang.stokTerjual + jumlah;
-      const sisaBaru = barang.stokAwal - stokTerjualBaru;
-      const nilaiStokBaru = sisaBaru * barang.hargaBeli; // ← HPP avg × sisa
-
-      const { error: errStok } = await supabaseClient
-        .from("stok")
-        .update({
-          stok_terjual: stokTerjualBaru,
-          nilai_stok: nilaiStokBaru,
-        })
-        .eq("id", barang.id);
-
-      if (errStok) console.warn("Gagal update stok:", errStok);
-    }
-
-    // 4. Catat HPP masuk dari penjualan
-    for (const k of keranjang) {
-      const { error: errHpp } = await supabaseClient.from("hpp_ledger").insert({
-        tipe: "masuk",
-        referensi_id: headerData.id,
-        referensi_tipe: "penjualan",
-        keterangan: `Jual ${k.namaBarang} x${k.jumlah}`,
-        jumlah: k.subtotalHpp,
-        tanggal: tanggal,
-      });
-
-      if (errHpp) console.warn("Gagal catat HPP masuk:", errHpp);
-    }
+    if (error) throw error;
 
     showAlert(
-      `Transaksi ${kodeNota} berhasil! Total: ${formatRupiah(totalOmzet)}`,
+      `Transaksi ${data.kode_nota} berhasil! Total: ${formatRupiah(data.total_omzet)}`,
     );
     keranjang = [];
     renderKeranjang();
     await loadDataFromSupabase();
   } catch (err) {
     console.error("Error simpan transaksi:", err);
-    showAlert("Gagal menyimpan transaksi!", "error");
+    showAlert(`Gagal menyimpan transaksi: ${err.message}`, "error");
   } finally {
     sedangMenyimpan = false;
     if (tombol) tombol.disabled = false;
@@ -573,49 +419,14 @@ async function hapusPenjualan(id) {
   if (!confirm("Yakin hapus transaksi ini? Stok akan dikembalikan.")) return;
 
   try {
-    const penjualan = dataPenjualan.find((p) => p.id === id);
-    if (!penjualan) throw new Error("Data tidak ditemukan");
-
-    // 1. Kembalikan stok & nilai stok
-    for (const [barangId, jumlah] of jumlahPerBarang(penjualan.items)) {
-      const barang = dataStok.find((b) => b.id === barangId);
-      if (barang) {
-        const stokTerjualBaru = Math.max(0, barang.stokTerjual - jumlah);
-        const sisaBaru = barang.stokAwal - stokTerjualBaru;
-        const nilaiStokBaru = sisaBaru * barang.hargaBeli;
-
-        await supabaseClient
-          .from("stok")
-          .update({
-            stok_terjual: stokTerjualBaru,
-            nilai_stok: nilaiStokBaru,
-          })
-          .eq("id", barang.id);
-      }
-    }
-
-    // 2. Hapus entry HPP masuk terkait
-    const { error: errHpp } = await supabaseClient
-      .from("hpp_ledger")
-      .delete()
-      .eq("referensi_tipe", "penjualan")
-      .eq("referensi_id", id);
-
-    if (errHpp) console.warn("Gagal hapus HPP entry:", errHpp);
-
-    // 3. Hapus header penjualan
-    const { error } = await supabaseClient
-      .from("penjualan")
-      .delete()
-      .eq("id", id);
-
+    const { error } = await supabaseClient.rpc("hapus_penjualan", { p_id: id });
     if (error) throw error;
 
     showAlert("Transaksi berhasil dihapus!");
     await loadDataFromSupabase();
   } catch (err) {
     console.error("Error hapus:", err);
-    showAlert("Gagal menghapus transaksi!", "error");
+    showAlert(`Gagal menghapus transaksi: ${err.message}`, "error");
   }
 }
 
@@ -760,83 +571,17 @@ async function hapusStokMasuk(id) {
     return;
 
   try {
-    const item = dataStokMasuk.find((m) => m.id === id);
-    if (!item) throw new Error("Data tidak ditemukan");
-
-    // Tolak kalau sebagian barang dari kulakan ini sudah terjual
-    const barangTerkait = dataStok.find((b) => b.id === item.barangId);
-
-    // Barang sudah dihapus: riwayat yang pernah ada penjualannya harus tetap ada
-    const pernahTerjual = dataPenjualan.some((p) =>
-      p.items.some(
-        (i) =>
-          (item.barangId && i.barangId === item.barangId) ||
-          i.namaBarang.toLowerCase() === item.namaBarang.toLowerCase(),
-      ),
-    );
-    if (!barangTerkait && pernahTerjual) {
-      showAlert(
-        "Tidak bisa dihapus: barang ini pernah terjual, riwayat modalnya harus disimpan.",
-        "error",
-      );
-      return;
-    }
-
-    if (barangTerkait) {
-      const sisa = barangTerkait.stokAwal - barangTerkait.stokTerjual;
-      if (item.jumlah > sisa) {
-        showAlert(
-          `Tidak bisa dihapus: kulakan ${item.jumlah} pcs, sisa stok tinggal ${sisa} pcs.`,
-          "error",
-        );
-        return;
-      }
-    }
-
-    // 1. Recalculate HPP Average kalau barang masih ada
-    if (item.barangId) {
-      const barang = dataStok.find((b) => b.id === item.barangId);
-      if (barang) {
-        const sisaLama = barang.stokAwal - barang.stokTerjual;
-        const nilaiDikurangi = item.jumlah * item.hargaBeli;
-        const sisaBaru = sisaLama - item.jumlah;
-        const stokAwalBaru = barang.stokAwal - item.jumlah;
-        const nilaiStokBaru = Math.max(0, barang.nilaiStok - nilaiDikurangi);
-        const hppBaru = sisaBaru > 0 ? nilaiStokBaru / sisaBaru : 0;
-
-        await supabaseClient
-          .from("stok")
-          .update({
-            stok_awal: stokAwalBaru,
-            nilai_stok: nilaiStokBaru,
-            harga_beli: hppBaru,
-          })
-          .eq("id", barang.id);
-      }
-    }
-
-    // 2. Hapus entry HPP keluar terkait (pakai referensi_id = id stok_masuk)
-    const { error: errHpp } = await supabaseClient
-      .from("hpp_ledger")
-      .delete()
-      .eq("referensi_tipe", "stok_masuk")
-      .eq("referensi_id", id);
-
-    if (errHpp) console.warn("Gagal hapus HPP entry:", errHpp);
-
-    // 3. Hapus dari history stok_masuk
-    const { error } = await supabaseClient
-      .from("stok_masuk")
-      .delete()
-      .eq("id", id);
-
+    // Pengecekan dan hitung ulang HPP dilakukan di database
+    const { error } = await supabaseClient.rpc("hapus_stok_masuk", {
+      p_id: id,
+    });
     if (error) throw error;
 
     showAlert("Riwayat stok masuk & HPP disesuaikan!");
     await loadDataFromSupabase();
   } catch (err) {
     console.error("Error hapus stok masuk:", err);
-    showAlert("Gagal menghapus riwayat!", "error");
+    showAlert(`Gagal menghapus riwayat: ${err.message}`, "error");
   }
 }
 
