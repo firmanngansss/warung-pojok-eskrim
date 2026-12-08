@@ -376,8 +376,10 @@ function kosongkanKeranjang() {
 
 function renderKeranjang() {
   const container = document.getElementById("keranjangContainer");
-  const tbody = document.getElementById("tabelKeranjang");
+  const daftar = document.getElementById("daftarKeranjang");
   const countEl = document.getElementById("keranjangCount");
+
+  renderKartuBarang(); // perbarui tanda jumlah di kartu
 
   if (keranjang.length === 0) {
     container.style.display = "none";
@@ -387,19 +389,17 @@ function renderKeranjang() {
   container.style.display = "block";
   countEl.textContent = keranjang.reduce((s, k) => s + k.jumlah, 0);
 
-  tbody.innerHTML = keranjang
+  daftar.innerHTML = keranjang
     .map(
       (k) => `
-        <tr>
-            <td><strong>${escapeHtml(k.namaBarang)}</strong></td>
-            <td>${k.jumlah}</td>
-            <td>${formatRupiah(k.hargaJual)}</td>
-            <td>${formatRupiah(k.hargaBeli)}</td>
-            <td>${formatRupiah(k.subtotalOmzet)}</td>
-            <td>
-                <button class="btn btn-danger btn-small" onclick="hapusDariKeranjang('${k.kunci}')">✖</button>
-            </td>
-        </tr>
+        <div class="item-keranjang">
+            <div class="item-info">
+                <strong>${escapeHtml(k.namaBarang)}</strong>
+                <small>${k.jumlah} × ${formatRupiah(k.hargaJual)}</small>
+            </div>
+            <span>${formatRupiah(k.subtotalOmzet)}</span>
+            <button type="button" class="hapus-item" aria-label="Hapus ${escapeHtml(k.namaBarang)}" onclick="hapusDariKeranjang('${k.kunci}')">✖</button>
+        </div>
     `,
     )
     .join("");
@@ -490,7 +490,7 @@ function renderAll() {
   renderTabelLaporan();
   renderHppRealtime(); // ← BARU
   renderTabelHpp(); // ← BARU
-  renderDropdownBarang();
+  renderKartuBarang();
 }
 
 function renderDashboard() {
@@ -769,49 +769,80 @@ function renderTabelLaporan() {
   tbody.innerHTML = html;
 }
 
-function renderDropdownBarang() {
-  const select = document.getElementById("pilihBarang");
-  if (!select) return;
+// ==================== KARTU BARANG (KASIR) ====================
+let barangDipilih = null; // barang bervarian yang pilihannya sedang dibuka
 
-  const currentValue = select.value;
-  select.innerHTML = '<option value="">-- Pilih Barang --</option>';
+function renderKartuBarang() {
+  const grid = document.getElementById("daftarKartu");
+  if (!grid) return;
 
-  dataStok.forEach((item) => {
-    const sisa = item.stokAwal - item.stokTerjual;
-    const option = document.createElement("option");
-    option.value = item.id;
-    const punyaVarian = dataVarian.some((v) => v.barangId === item.id);
-    const harga = punyaVarian ? "pilih varian" : formatRupiah(item.hargaJual);
-    option.textContent = `${item.nama} (Sisa: ${sisa} pcs) - ${harga}`;
-    option.disabled = sisa <= 0;
-    select.appendChild(option);
-  });
+  const diKeranjang = jumlahPerBarang(keranjang);
 
-  if (currentValue) select.value = currentValue;
-  renderDropdownVarian();
+  grid.innerHTML = dataStok.length
+    ? dataStok
+        .map((item) => {
+          const sisa = item.stokAwal - item.stokTerjual;
+          const punyaVarian = dataVarian.some((v) => v.barangId === item.id);
+          const jumlah = diKeranjang.get(item.id);
+          const kelasStok = sisa <= 0 ? "habis" : sisa <= 5 ? "menipis" : "";
+          return `
+        <button type="button" class="kartu-barang${barangDipilih === item.id ? " dipilih" : ""}"
+            onclick="pilihKartu(${item.id})" ${sisa <= 0 ? "disabled" : ""}>
+            <strong>${escapeHtml(item.nama)}</strong>
+            <span class="harga">${punyaVarian ? "Pilih varian ›" : formatRupiah(item.hargaJual)}</span>
+            <span class="sisa ${kelasStok}">${sisa <= 0 ? "Habis" : `Sisa ${sisa} pcs`}</span>
+            ${jumlah ? `<span class="tanda">${jumlah}</span>` : ""}
+        </button>`;
+        })
+        .join("")
+    : '<p class="kartu-kosong">Belum ada barang. Input stok masuk dulu.</p>';
+
+  renderPilihanVarian();
 }
 
-function renderDropdownVarian() {
-  const grup = document.getElementById("grupVarian");
-  const select = document.getElementById("pilihVarian");
-  if (!grup || !select) return;
+function renderPilihanVarian() {
+  const kotak = document.getElementById("pilihanVarian");
+  const barang = dataStok.find((b) => b.id === barangDipilih);
+  const daftar = dataVarian.filter((v) => v.barangId === barangDipilih);
 
-  const barangId = parseInt(document.getElementById("pilihBarang").value);
-  const daftar = dataVarian.filter((v) => v.barangId === barangId);
-  const currentValue = select.value;
-
-  select.innerHTML = '<option value="">-- Pilih Varian --</option>';
-  daftar.forEach((v) => {
-    const option = document.createElement("option");
-    option.value = v.id;
-    option.textContent = `${v.nama} - ${formatRupiah(v.hargaJual)}`;
-    select.appendChild(option);
-  });
-
-  if (daftar.some((v) => String(v.id) === currentValue)) {
-    select.value = currentValue;
+  if (!barang || daftar.length === 0) {
+    kotak.style.display = "none";
+    return;
   }
-  grup.style.display = daftar.length > 0 ? "block" : "none";
+
+  kotak.style.display = "flex";
+  kotak.innerHTML =
+    `<p>Varian ${escapeHtml(barang.nama)}:</p>` +
+    daftar
+      .map(
+        (v) =>
+          `<button type="button" onclick="tambahDariKartu(${barang.id}, ${v.id})">${escapeHtml(v.nama)} · ${formatRupiah(v.hargaJual)}</button>`,
+      )
+      .join("");
+}
+
+function pilihKartu(barangId) {
+  if (dataVarian.some((v) => v.barangId === barangId)) {
+    barangDipilih = barangDipilih === barangId ? null : barangId;
+    renderKartuBarang();
+    return;
+  }
+  tambahDariKartu(barangId);
+}
+
+function tambahDariKartu(barangId, varianId) {
+  const input = document.getElementById("jumlahJual");
+  const jumlah = Number(input.value);
+
+  if (!Number.isInteger(jumlah) || jumlah < 1) {
+    showAlert("Isi jumlah dengan benar!", "error");
+    return;
+  }
+
+  barangDipilih = null;
+  tambahKeKeranjang(barangId, jumlah, varianId);
+  input.value = "1";
+  renderKartuBarang();
 }
 
 // ==================== KELOLA VARIAN ====================
@@ -1390,31 +1421,6 @@ document.addEventListener("DOMContentLoaded", () => {
       this.reset();
       document.getElementById("tanggalStok").value = today;
     });
-
-  // Form Tambah Item ke Keranjang
-  document
-    .getElementById("formTambahItem")
-    .addEventListener("submit", function (e) {
-      e.preventDefault();
-
-      const barangId = parseInt(document.getElementById("pilihBarang").value);
-      const jumlah = parseInt(document.getElementById("jumlahJual").value);
-
-      if (!barangId || isNaN(jumlah) || jumlah < 1) {
-        showAlert("Pilih barang & isi jumlah dengan benar!", "error");
-        return;
-      }
-
-      const varianId = parseInt(document.getElementById("pilihVarian").value);
-      tambahKeKeranjang(barangId, jumlah, varianId);
-      document.getElementById("jumlahJual").value = "";
-      document.getElementById("pilihBarang").value = "";
-      renderDropdownVarian();
-    });
-
-  document
-    .getElementById("pilihBarang")
-    .addEventListener("change", renderDropdownVarian);
 
   document.getElementById("formVarian").addEventListener("submit", (e) => {
     e.preventDefault();

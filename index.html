@@ -103,59 +103,28 @@
             <div class="panel">
                 <h2>🛒 Kasir — Input Penjualan</h2>
 
-                <!-- Form tambah item ke keranjang -->
-                <form id="formTambahItem">
+                <!-- Pilih barang: ketuk kartu untuk masuk keranjang -->
+                <div class="row">
                     <div class="form-group">
-                        <label>Pilih Barang</label>
-                        <select id="pilihBarang" required>
-                            <option value="">-- Pilih Barang --</option>
-                        </select>
+                        <label>Jumlah per ketuk</label>
+                        <input type="number" id="jumlahJual" value="1" min="1">
                     </div>
-                    <div class="form-group" id="grupVarian" style="display:none;">
-                        <label>Varian</label>
-                        <select id="pilihVarian">
-                            <option value="">-- Pilih Varian --</option>
-                        </select>
+                    <div class="form-group">
+                        <label>Tanggal Transaksi</label>
+                        <input type="date" id="tanggalJual" required>
                     </div>
-                    <div class="row">
-                        <div class="form-group">
-                            <label>Jumlah</label>
-                            <input type="number" id="jumlahJual" placeholder="0" min="1" required>
-                        </div>
-                        <div class="form-group">
-                            <label>Tanggal Transaksi</label>
-                            <input type="date" id="tanggalJual" required>
-                        </div>
-                    </div>
-                    <button type="submit" class="btn btn-primary">➕ Tambah ke Keranjang</button>
-                </form>
+                </div>
+                <div class="kartu-grid" id="daftarKartu"></div>
+                <div class="pilihan-varian" id="pilihanVarian" style="display:none;"></div>
 
                 <!-- Keranjang -->
                 <div id="keranjangContainer" style="display:none; margin-top:20px;">
                     <h3 style="margin-bottom:10px; color:#333; font-size:1.1em;">
                         🛍️ Keranjang (<span id="keranjangCount">0</span> item)
                     </h3>
-                    <div class="table-container">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Barang</th>
-                                    <th>Jml</th>
-                                    <th>Harga</th>
-                                    <th>HPP Avg</th>
-                                    <th>Subtotal</th>
-                                    <th>Aksi</th>
-                                </tr>
-                            </thead>
-                            <tbody id="tabelKeranjang"></tbody>
-                        </table>
-                    </div>
+                    <div id="daftarKeranjang"></div>
 
                     <div class="summary-box">
-                        <div class="row-item">
-                            <span>Total Omzet</span>
-                            <span id="kTotalOmzet">Rp 0</span>
-                        </div>
                         <div class="row-item">
                             <span>Total HPP</span>
                             <span id="kTotalHpp">Rp 0</span>
@@ -164,6 +133,10 @@
                             <span>Total Laba</span>
                             <span id="kTotalLaba" class="profit-positive">Rp 0</span>
                         </div>
+                        <div class="row-item total-bayar">
+                            <span>Total Bayar</span>
+                            <span id="kTotalOmzet">Rp 0</span>
+                        </div>
                     </div>
 
                     <div style="display:flex; gap:10px; margin-top:15px;">
@@ -171,7 +144,7 @@
                             🗑️ Kosongkan
                         </button>
                         <button type="button" class="btn btn-success" onclick="simpanTransaksi()">
-                            💵 Simpan Transaksi
+                            💵 Bayar &amp; Simpan
                         </button>
                     </div>
                 </div>
